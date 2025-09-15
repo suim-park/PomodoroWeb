@@ -47,18 +47,16 @@ const ControlButtons: React.FC<ControlButtonsProps> = ({
           <Square size={24} />
         </motion.button>
 
-        {/* Skip Button - only show if session has started */}
-        {(isActive || hasStartedSession) && (
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={onSkip}
-            className="w-16 h-16 bg-orange-500 hover:bg-orange-600 text-white rounded-full 
-                       flex items-center justify-center shadow-lg transition-colors"
-          >
-            <SkipForward size={24} />
-          </motion.button>
-        )}
+        {/* Skip Button - always show */}
+        <motion.button
+          whileHover={{ scale: 1.05 }}
+          whileTap={{ scale: 0.95 }}
+          onClick={onSkip}
+          className="w-16 h-16 bg-orange-500 hover:bg-orange-600 text-white rounded-full 
+                     flex items-center justify-center shadow-lg transition-colors"
+        >
+          <SkipForward size={24} />
+        </motion.button>
       </div>
 
       {/* Reset Cycle Button */}
@@ -67,7 +65,7 @@ const ControlButtons: React.FC<ControlButtonsProps> = ({
         whileTap={{ scale: 0.98 }}
         onClick={onResetCycle}
         className="flex items-center space-x-2 px-4 py-2 text-red-600 dark:text-red-400 
-                   bg-red-50 dark:bg-red-900/20 rounded-full hover:bg-red-100 dark:hover:bg-red-900/30 
+                   bg-red-50 dark:bg-hxm red-900/20 rounded-full hover:bg-red-100 dark:hover:bg-red-900/30 
                    transition-colors"
       >
         <RotateCcw size={16} />

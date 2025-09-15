@@ -1,4 +1,4 @@
-image.png[build]
+[build]
   publish = "build"
   command = "npm run build"
 
@@ -9,4 +9,3 @@ image.png[build]
 
 [build.environment]
   NODE_VERSION = "18"
-  

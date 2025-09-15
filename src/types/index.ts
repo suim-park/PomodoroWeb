@@ -40,6 +40,24 @@ export interface AppState {
   currentTask: TaskItem | null;
   sessions: PomodoroSession[];
   settings: TimerSettings;
+  nextSessionType?: SessionType; // 추가된 속성
 }
 
 export type Theme = 'light' | 'dark' | 'system';
+
+export interface User {
+  id: string;
+  name: string;
+  email?: string;
+  avatar?: string;
+  createdAt: Date;
+  lastActiveAt: Date;
+}
+
+export interface UserSession {
+  userId: string;
+  sessionId: string;
+  startTime: Date;
+  endTime?: Date;
+  isActive: boolean;
+}

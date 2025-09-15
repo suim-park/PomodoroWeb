@@ -1,16 +1,16 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { SessionType, TaskItem, PomodoroSession, TimerSettings, AppState } from '../types';
+import { SessionType, TaskItem, PomodoroSession, TimerSettings, AppState, User } from '../types';
 import { useNotification } from './useNotification';
 
 const DEFAULT_SETTINGS: TimerSettings = {
-  workDuration: 25 * 60, // 25 minutes
-  shortBreakDuration: 5 * 60, // 5 minutes
-  longBreakDuration: 15 * 60, // 15 minutes
+  workDuration: 25 * 60,
+  shortBreakDuration: 5 * 60,
+  longBreakDuration: 15 * 60,
   sessionsUntilLongBreak: 4,
-  soundEnabled: true // enable sound notifications by default
+  soundEnabled: true
 };
 
-export const usePomodoroTimer = () => {
+export const usePomodoroTimer = (currentUser: User | null) => {
   const [state, setState] = useState<AppState>({
     isActive: false,
     timeRemaining: DEFAULT_SETTINGS.workDuration,
@@ -31,16 +31,274 @@ export const usePomodoroTimer = () => {
   const sessionDurationRef = useRef<number>(0);
   const { requestPermission, scheduleNotification, playSound } = useNotification();
 
-  // Load settings from localStorage on mount
+  const getCurrentDuration = useCallback((settings: TimerSettings, sessionType: SessionType): number => {
+    switch (sessionType) {
+      case SessionType.WORK:
+        return settings.workDuration;
+      case SessionType.SHORT_BREAK:
+        return settings.shortBreakDuration;
+      case SessionType.LONG_BREAK:
+        return settings.longBreakDuration;
+      default:
+        return settings.workDuration;
+    }
+  }, []);
+
+  const updateCountdown = useCallback(() => {
+    if (!startTimeRef.current) return;
+    const elapsed = (Date.now() - startTimeRef.current.getTime()) / 1000;
+    const remaining = Math.max(sessionDurationRef.current - elapsed, 0);
+    setState(prev => ({ ...prev, timeRemaining: remaining }));
+    if (remaining <= 0) completeSession();
+  }, []);
+
+  const completeSession = useCallback(() => {
+    setState(prev => {
+      const isWorkSession = prev.currentSessionType === SessionType.WORK;
+      const newCompleted = isWorkSession ? prev.completedSessions + 1 : prev.completedSessions;
+      const newSession: PomodoroSession = {
+        id: Date.now().toString(),
+        date: startTimeRef.current || new Date(),
+        type: prev.currentSessionType,
+        duration: sessionDurationRef.current,
+        task: prev.currentTask || undefined
+      };
+      const newSessions = [...prev.sessions, newSession];
+      return {
+        ...prev,
+        isActive: false,
+        timeRemaining: 0,
+        isSessionComplete: true,
+        completedSessions: newCompleted,
+        sessions: newSessions
+      };
+    });
+
+    if (state.settings.soundEnabled) playSound(state.currentSessionType);
+    const title = state.currentSessionType === SessionType.WORK ? 'Work Session Complete!' : 'Break Time Over!';
+    const body = state.currentSessionType === SessionType.WORK ? 'Time for a break. Great job!' : 'Ready to get back to work?';
+    scheduleNotification(title, body);
+
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }, [state.currentSessionType, state.settings.soundEnabled, playSound, scheduleNotification]);
+
+  const startTimer = useCallback(() => {
+    if (state.isActive) return;
+    startTimeRef.current = new Date();
+    sessionDurationRef.current = getCurrentDuration(state.settings, state.currentSessionType);
+    setState(prev => ({
+      ...prev,
+      isActive: true,
+      timeRemaining: sessionDurationRef.current,
+      hasStartedSession: true,
+      isSessionComplete: false
+    }));
+    timerRef.current = setInterval(updateCountdown, 1000);
+    const title = state.currentSessionType === SessionType.WORK ? 'Work Session Complete!' : 'Break Time Over!';
+    const body = state.currentSessionType === SessionType.WORK ? 'Time for a break. Great job!' : 'Ready to get back to work?';
+    scheduleNotification(title, body, sessionDurationRef.current);
+  }, [state.isActive, state.currentSessionType, state.settings, getCurrentDuration, updateCountdown, scheduleNotification]);
+
+  const pauseTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setState(prev => ({ ...prev, isActive: false }));
+  }, []);
+
+  const resetTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    const duration = getCurrentDuration(state.settings, state.currentSessionType);
+    setState(prev => ({
+      ...prev,
+      isActive: false,
+      timeRemaining: duration,
+      hasStartedSession: false,
+      isSessionComplete: false
+    }));
+    startTimeRef.current = null;
+  }, [state.settings, state.currentSessionType, getCurrentDuration]);
+
+  const nextSession = useCallback((wasSkipped: boolean = false) => {
+    setState(prev => {
+      const safeSessionsUntilLongBreak = Math.max(prev.settings.sessionsUntilLongBreak ?? 4, 2);
+      const isWork = prev.currentSessionType === SessionType.WORK;
+
+      let newSessionType: SessionType;
+      let newCycle = prev.currentCycle;
+
+      if (isWork) {
+        // wasSkipped가 true이면 직접 계산, 아니면 미리 계산된 값 사용
+        if (wasSkipped) {
+          newSessionType = (prev.completedSessions > 0 && prev.completedSessions % safeSessionsUntilLongBreak === 0)
+            ? SessionType.LONG_BREAK
+            : SessionType.SHORT_BREAK;
+        } else {
+          // completeSession에서 미리 계산된 값 사용
+          newSessionType = (prev as any).nextSessionType || SessionType.SHORT_BREAK;
+        }
+      } else {
+        newSessionType = SessionType.WORK;
+        if (prev.currentSessionType === SessionType.LONG_BREAK) newCycle += 1;
+      }
+
+      const duration = getCurrentDuration(prev.settings, newSessionType);
+
+      return {
+        ...prev,
+        currentSessionType: newSessionType,
+        currentCycle: newCycle,
+        timeRemaining: duration,
+        isActive: false,
+        isSessionComplete: false,
+        hasStartedSession: false,
+        nextSessionType: undefined // 사용 후 초기화
+      };
+    });
+
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    startTimeRef.current = null;
+  }, [getCurrentDuration]);
+
+  const skipToNext = useCallback(() => {
+    setState(prev => ({ ...prev, isSessionComplete: false }));
+    nextSession(true);
+  }, [nextSession]);
+
+  const resetCycle = useCallback(() => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    setState(prev => ({
+      ...prev,
+      completedSessions: 0,
+      currentCycle: 1,
+      currentSessionType: SessionType.WORK,
+      timeRemaining: getCurrentDuration(prev.settings, SessionType.WORK),
+      isActive: false,
+      isSessionComplete: false,
+      hasStartedSession: false
+    }));
+    startTimeRef.current = null;
+  }, [getCurrentDuration]);
+
+  const toggleAutoStart = useCallback(() => {
+    setState(prev => ({ ...prev, autoStartNext: !prev.autoStartNext }));
+  }, []);
+
+  const updateSettings = useCallback((newSettings: TimerSettings) => {
+    const safeSettings = {
+      ...newSettings,
+      sessionsUntilLongBreak: Math.max(newSettings.sessionsUntilLongBreak ?? 4, 2)
+    };
+    setState(prev => ({
+      ...prev,
+      settings: safeSettings,
+      timeRemaining: prev.isActive ? prev.timeRemaining : getCurrentDuration(safeSettings, prev.currentSessionType)
+    }));
+    localStorage.setItem('pomodoro-settings', JSON.stringify(safeSettings));
+  }, [getCurrentDuration]);
+
+  const addTask = useCallback((title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const newTask: TaskItem = {
+      id: Date.now().toString(),
+      title: trimmed,
+      isDone: false,
+      createdAt: new Date()
+    };
+    setState(prev => ({
+      ...prev,
+      tasks: [newTask, ...prev.tasks],
+      currentTask: prev.currentTask || newTask
+    }));
+  }, []);
+
+  const toggleTask = useCallback((id: string) => {
+    setState(prev => {
+      const updated = prev.tasks.map(task => task.id === id ? { ...task, isDone: !task.isDone } : task);
+      const incomplete = updated.filter(t => !t.isDone);
+      return {
+        ...prev,
+        tasks: updated,
+        currentTask: incomplete.length > 0 ? incomplete[incomplete.length - 1] : null
+      };
+    });
+  }, []);
+
+  const removeTask = useCallback((id: string) => {
+    setState(prev => {
+      const filtered = prev.tasks.filter(t => t.id !== id);
+      const incomplete = filtered.filter(t => !t.isDone);
+      return {
+        ...prev,
+        tasks: filtered,
+        currentTask: incomplete.length > 0 ? incomplete[incomplete.length - 1] : null
+      };
+    });
+  }, []);
+
+  const setCurrentTask = useCallback((title: string) => {
+    setState(prev => ({
+      ...prev,
+      currentTask: prev.tasks.find(t => t.title === title) || null
+    }));
+  }, []);
+
+  const reorderTasks = useCallback((reordered: TaskItem[]) => {
+    const incomplete = reordered.filter(t => !t.isDone);
+    setState(prev => ({
+      ...prev,
+      tasks: reordered,
+      currentTask: incomplete.length > 0 ? incomplete[incomplete.length - 1] : null
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (state.isSessionComplete && state.autoStartNext && !state.isActive) {
+      const timer = setTimeout(() => {
+        nextSession();
+        startTimer();
+      }, 3000);
+      return () => clearTimeout(timer);
+    }
+  }, [state.isSessionComplete, state.autoStartNext, state.isActive, nextSession, startTimer]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, []);
+
+  // LocalStorage persistence
   useEffect(() => {
     const savedSettings = localStorage.getItem('pomodoro-settings');
     if (savedSettings) {
-      const settings = JSON.parse(savedSettings);
+      const parsed = JSON.parse(savedSettings);
+      if (!parsed.sessionsUntilLongBreak || parsed.sessionsUntilLongBreak < 2) {
+        parsed.sessionsUntilLongBreak = 4;
+        localStorage.setItem('pomodoro-settings', JSON.stringify(parsed));
+      }
       setState(prev => ({
         ...prev,
-        settings,
-        timeRemaining: getCurrentDuration(settings, SessionType.WORK)
+        settings: parsed,
+        timeRemaining: getCurrentDuration(parsed, SessionType.WORK)
       }));
+    }
+
+    const savedCompletedSessionsCount = localStorage.getItem('pomodoro-completed-sessions');
+    if (savedCompletedSessionsCount) {
+      const completedSessions = parseInt(savedCompletedSessionsCount, 10) || 0;
+      setState(prev => ({ ...prev, completedSessions }));
     }
 
     const savedTasks = localStorage.getItem('pomodoro-tasks');
@@ -63,351 +321,19 @@ export const usePomodoroTimer = () => {
     }
 
     requestPermission();
-  }, [requestPermission]);
+  }, [requestPermission, getCurrentDuration]);
 
-  // Save tasks to localStorage whenever tasks change
   useEffect(() => {
     localStorage.setItem('pomodoro-tasks', JSON.stringify(state.tasks));
   }, [state.tasks]);
 
-  // Save sessions to localStorage whenever sessions change
   useEffect(() => {
     localStorage.setItem('pomodoro-sessions', JSON.stringify(state.sessions));
   }, [state.sessions]);
 
-  const getCurrentDuration = useCallback((settings: TimerSettings, sessionType: SessionType): number => {
-    switch (sessionType) {
-      case SessionType.WORK:
-        return settings.workDuration;
-      case SessionType.SHORT_BREAK:
-        return settings.shortBreakDuration;
-      case SessionType.LONG_BREAK:
-        return settings.longBreakDuration;
-      default:
-        return settings.workDuration;
-    }
-  }, []);
-
-  const updateCountdown = useCallback(() => {
-    if (!startTimeRef.current) return;
-
-    const elapsed = (Date.now() - startTimeRef.current.getTime()) / 1000;
-    const remaining = Math.max(sessionDurationRef.current - elapsed, 0);
-
-    setState(prev => ({
-      ...prev,
-      timeRemaining: remaining
-    }));
-
-    if (remaining <= 0) {
-      completeSession();
-    }
-  }, []);
-
-  const completeSession = useCallback(() => {
-    setState(prev => {
-      const newSession: PomodoroSession = {
-        id: Date.now().toString(),
-        date: startTimeRef.current || new Date(),
-        type: prev.currentSessionType,
-        duration: sessionDurationRef.current,
-        task: prev.currentTask || undefined
-      };
-
-      const newSessions = [...prev.sessions, newSession];
-
-      return {
-        ...prev,
-        isActive: false,
-        timeRemaining: 0,
-        isSessionComplete: true,
-        sessions: newSessions
-        // Don't increment completedSessions here - it will be handled in nextSession
-      };
-    });
-
-    // Play sound and show notification (only if sound is enabled)
-    if (state.settings.soundEnabled) {
-      playSound(state.currentSessionType);
-    }
-    
-    const notificationTitle = state.currentSessionType === SessionType.WORK 
-      ? 'Work Session Complete!' 
-      : 'Break Time Over!';
-    const notificationBody = state.currentSessionType === SessionType.WORK 
-      ? 'Time for a break. Great job!' 
-      : 'Ready to get back to work?';
-
-    scheduleNotification(notificationTitle, notificationBody);
-
-    // Clear timer
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, [state.currentSessionType, playSound, scheduleNotification]);
-
-  const startTimer = useCallback(() => {
-    if (state.isActive) return;
-
-    startTimeRef.current = new Date();
-    sessionDurationRef.current = getCurrentDuration(state.settings, state.currentSessionType);
-    
-    setState(prev => ({
-      ...prev,
-      isActive: true,
-      timeRemaining: sessionDurationRef.current,
-      hasStartedSession: true,
-      isSessionComplete: false
-    }));
-
-    timerRef.current = setInterval(updateCountdown, 1000);
-
-    // Schedule notification
-    const notificationTitle = state.currentSessionType === SessionType.WORK 
-      ? 'Work Session Complete!' 
-      : 'Break Time Over!';
-    const notificationBody = state.currentSessionType === SessionType.WORK 
-      ? 'Time for a break. Great job!' 
-      : 'Ready to get back to work?';
-
-    scheduleNotification(notificationTitle, notificationBody, sessionDurationRef.current);
-  }, [state.isActive, state.currentSessionType, state.settings, getCurrentDuration, updateCountdown, scheduleNotification]);
-
-  const pauseTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    
-    setState(prev => ({ ...prev, isActive: false }));
-  }, []);
-
-  const resetTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    
-    const duration = getCurrentDuration(state.settings, state.currentSessionType);
-    setState(prev => ({
-      ...prev,
-      isActive: false,
-      timeRemaining: duration,
-      hasStartedSession: false,
-      isSessionComplete: false
-    }));
-    
-    startTimeRef.current = null;
-  }, [state.settings, state.currentSessionType, getCurrentDuration]);
-
-  const nextSession = useCallback((isSkipped: boolean = false) => {
-    setState(prev => {
-      let newSessionType: SessionType;
-      let newCycle = prev.currentCycle;
-      let newCompletedSessions = prev.completedSessions;
-
-      switch (prev.currentSessionType) {
-        case SessionType.WORK:
-          // Only increment completed sessions if the work session was actually completed (not skipped)
-          if (!isSkipped) {
-            newCompletedSessions = prev.completedSessions + 1;
-          }
-          // Check if it's time for long break based on completed sessions
-          if (newCompletedSessions % prev.settings.sessionsUntilLongBreak === 0) {
-            newSessionType = SessionType.LONG_BREAK;
-          } else {
-            newSessionType = SessionType.SHORT_BREAK;
-          }
-          break;
-        case SessionType.SHORT_BREAK:
-          // Short break completed, go back to work
-          newSessionType = SessionType.WORK;
-          break;
-        case SessionType.LONG_BREAK:
-          // Long break completed, go back to work and increment cycle
-          newSessionType = SessionType.WORK;
-          newCycle += 1;
-          break;
-        default:
-          newSessionType = SessionType.WORK;
-          break;
-      }
-
-      const duration = getCurrentDuration(prev.settings, newSessionType);
-
-      return {
-        ...prev,
-        currentSessionType: newSessionType,
-        currentCycle: newCycle,
-        completedSessions: newCompletedSessions,
-        timeRemaining: duration,
-        isActive: false,
-        isSessionComplete: false,
-        hasStartedSession: false
-      };
-    });
-
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    startTimeRef.current = null;
-  }, [getCurrentDuration]);
-
-  const skipToNext = useCallback(() => {
-    setState(prev => ({ ...prev, isSessionComplete: false }));
-    nextSession(true); // Pass true to indicate this is a skipped session
-  }, [nextSession]);
-
-  const resetCycle = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    
-    setState(prev => ({
-      ...prev,
-      completedSessions: 0,
-      currentCycle: 1,
-      currentSessionType: SessionType.WORK,
-      timeRemaining: getCurrentDuration(prev.settings, SessionType.WORK),
-      isActive: false,
-      isSessionComplete: false,
-      hasStartedSession: false
-    }));
-    
-    startTimeRef.current = null;
-  }, [getCurrentDuration]);
-
-  const toggleAutoStart = useCallback(() => {
-    setState(prev => ({ ...prev, autoStartNext: !prev.autoStartNext }));
-  }, []);
-
-  const updateSettings = useCallback((newSettings: TimerSettings) => {
-    setState(prev => ({
-      ...prev,
-      settings: newSettings,
-      timeRemaining: prev.isActive ? prev.timeRemaining : getCurrentDuration(newSettings, prev.currentSessionType)
-    }));
-    localStorage.setItem('pomodoro-settings', JSON.stringify(newSettings));
-  }, [getCurrentDuration]);
-
-  // Task management
-  const addTask = useCallback((title: string) => {
-    const trimmed = title.trim();
-    if (!trimmed) return;
-
-    const newTask: TaskItem = {
-      id: Date.now().toString(),
-      title: trimmed,
-      isDone: false,
-      createdAt: new Date()
-    };
-
-    setState(prev => ({
-      ...prev,
-      tasks: [newTask, ...prev.tasks],
-      currentTask: prev.currentTask || newTask // Only set as current if no current task exists
-    }));
-  }, []);
-
-  const toggleTask = useCallback((id: string) => {
-    setState(prev => {
-      const updatedTasks = prev.tasks.map(task =>
-        task.id === id ? { ...task, isDone: !task.isDone } : task
-      );
-
-      // Get all incomplete tasks
-      const incompleteTasks = updatedTasks.filter(task => !task.isDone);
-      
-      let newCurrentTask = null;
-      
-      if (incompleteTasks.length > 0) {
-        // If there are incomplete tasks, set the last one as current focus
-        newCurrentTask = incompleteTasks[incompleteTasks.length - 1];
-      } else {
-        // If all tasks are completed, no current focus
-        newCurrentTask = null;
-      }
-
-      return {
-        ...prev,
-        tasks: updatedTasks,
-        currentTask: newCurrentTask
-      };
-    });
-  }, []);
-
-    const removeTask = useCallback((id: string) => {
-    setState(prev => {
-      const newTasks = prev.tasks.filter(task => task.id !== id);
-      
-      // Get all incomplete tasks after removal
-      const incompleteTasks = newTasks.filter(task => !task.isDone);
-      
-      let newCurrentTask = null;
-      
-      if (incompleteTasks.length > 0) {
-        // If there are incomplete tasks, set the last one as current focus
-        newCurrentTask = incompleteTasks[incompleteTasks.length - 1];
-      } else {
-        // If no incomplete tasks, no current focus
-        newCurrentTask = null;
-      }
-      
-      return {
-        ...prev,
-        tasks: newTasks,
-        currentTask: newCurrentTask
-      };
-    });
-  }, []);
-
-  const setCurrentTask = useCallback((title: string) => {
-    setState(prev => {
-      const task = prev.tasks.find(t => t.title === title);
-      return {
-        ...prev,
-        currentTask: task || null
-      };
-    });
-  }, []);
-
-  const reorderTasks = useCallback((reorderedTasks: TaskItem[]) => {
-    setState(prev => {
-      // Always set the last (bottom) incomplete task as current focus
-      const incompleteTasks = reorderedTasks.filter(task => !task.isDone);
-      const newCurrentTask = incompleteTasks.length > 0 ? incompleteTasks[incompleteTasks.length - 1] : null;
-      
-      return { 
-        ...prev, 
-        tasks: reorderedTasks,
-        currentTask: newCurrentTask
-      };
-    });
-  }, []);
-
-  // Auto-start next session when countdown reaches 0
   useEffect(() => {
-    if (state.isSessionComplete && state.autoStartNext && !state.isActive) {
-      const timer = setTimeout(() => {
-        nextSession();
-        startTimer();
-      }, 3000);
-
-      return () => clearTimeout(timer);
-    }
-  }, [state.isSessionComplete, state.autoStartNext, state.isActive, nextSession, startTimer]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-      }
-    };
-  }, []);
+    localStorage.setItem('pomodoro-completed-sessions', JSON.stringify(state.completedSessions));
+  }, [state.completedSessions]);
 
   return {
     ...state,
